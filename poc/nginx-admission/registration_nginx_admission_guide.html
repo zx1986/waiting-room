@@ -1,0 +1,392 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="description" content="以免費版 NGINX Open Source 建立 Admission Cookie 入場流量控制，保護既有報名系統。">
+<title>報名系統流量保護｜NGINX Admission Cookie 實作說明</title>
+<style>
+:root{
+  --bg:#f4f7fb;--surface:#fff;--surface-2:#eef3f8;--text:#182536;--muted:#5e6d7f;
+  --line:#d9e2ec;--blue:#2463a6;--blue-soft:#eaf2fc;--green:#187a58;--green-soft:#e8f5ef;
+  --amber:#94620e;--amber-soft:#fff5df;--red:#a43c3c;--red-soft:#fff0ef;
+  --shadow:0 8px 28px rgba(26,48,75,.07);--radius:16px;--code:#111e2c;--code-text:#e6edf5;
+}
+*{box-sizing:border-box}
+html{scroll-behavior:smooth;scroll-padding-top:88px}
+body{margin:0;background:var(--bg);color:var(--text);font-family:system-ui,-apple-system,"Noto Sans TC","Microsoft JhengHei",sans-serif;line-height:1.72}
+a{color:var(--blue);text-decoration:none}a:hover{text-decoration:underline}
+button,input,select{font:inherit}
+.topbar{position:sticky;top:0;z-index:20;background:rgba(255,255,255,.92);backdrop-filter:blur(12px);border-bottom:1px solid var(--line)}
+.topbar-inner{max-width:1240px;margin:auto;padding:12px 24px;display:flex;align-items:center;justify-content:space-between;gap:18px}
+.brand{font-weight:800;letter-spacing:.01em;display:flex;align-items:center;gap:10px}.brand-mark{width:30px;height:30px;border-radius:9px;background:var(--blue);color:#fff;display:grid;place-items:center;font-weight:900}
+.top-actions{display:flex;gap:8px;align-items:center}.btn{border:1px solid var(--line);background:var(--surface);color:var(--text);padding:8px 12px;border-radius:9px;cursor:pointer;font-size:13px}.btn:hover{background:var(--surface-2)}
+.layout{max-width:1240px;margin:0 auto;padding:30px 24px 70px;display:grid;grid-template-columns:245px minmax(0,1fr);gap:30px}
+.sidebar{position:sticky;top:76px;align-self:start;max-height:calc(100vh - 96px);overflow:auto;padding:14px 8px 14px 0}.sidebar small{display:block;color:var(--muted);font-weight:800;font-size:11px;letter-spacing:.08em;margin:6px 0 10px 12px}.sidebar a{display:block;color:var(--muted);padding:8px 12px;border-radius:8px;font-size:13px}.sidebar a:hover,.sidebar a.active{background:var(--blue-soft);color:var(--blue);text-decoration:none;font-weight:700}
+main{min-width:0}.hero{padding:34px 36px;border-radius:24px;background:linear-gradient(135deg,#173c68,#2463a6 62%,#4486bd);color:white;box-shadow:var(--shadow);position:relative;overflow:hidden}.hero:after{content:"";position:absolute;width:300px;height:300px;border:1px solid rgba(255,255,255,.16);border-radius:50%;right:-90px;top:-110px;box-shadow:0 0 0 32px rgba(255,255,255,.035),0 0 0 68px rgba(255,255,255,.025)}
+.eyebrow{font-size:12px;letter-spacing:.1em;text-transform:uppercase;color:#c7def4;font-weight:800}.hero h1{font-size:clamp(28px,4vw,42px);line-height:1.22;margin:12px 0 14px;max-width:760px}.hero p{font-size:16px;max-width:760px;color:#e4eff9;margin:0}.hero-tags{display:flex;gap:8px;flex-wrap:wrap;margin-top:22px}.tag{font-size:12px;border:1px solid rgba(255,255,255,.27);background:rgba(255,255,255,.1);padding:5px 10px;border-radius:99px}
+section{margin-top:28px;scroll-margin-top:90px}.section-head{display:flex;align-items:flex-end;justify-content:space-between;gap:12px;margin:0 0 14px}.section-head h2{font-size:23px;line-height:1.3;margin:0}.section-head p{color:var(--muted);font-size:13px;margin:0}.kicker{color:var(--blue);font-size:11px;font-weight:800;letter-spacing:.1em;text-transform:uppercase;margin-bottom:5px}
+.card{background:var(--surface);border:1px solid var(--line);border-radius:var(--radius);padding:20px;box-shadow:var(--shadow)}.card h3{font-size:16px;margin:0 0 7px}.card p{margin:6px 0;color:var(--muted)}.grid-2{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px}.grid-3{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:14px}.grid-4{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px}
+.callout{border-left:4px solid var(--blue);background:var(--blue-soft);padding:14px 16px;border-radius:8px;color:#23466c}.callout.warning{border-color:#d39a2d;background:var(--amber-soft);color:#684b16}.callout.danger{border-color:#c65b52;background:var(--red-soft);color:#74332f}.callout.success{border-color:#2a9a70;background:var(--green-soft);color:#175b43}
+.flow{display:grid;grid-template-columns:1fr 40px 1fr 40px 1fr;align-items:center;gap:5px}.flow-node{border:1px solid var(--line);border-radius:12px;background:var(--surface);padding:15px 12px;text-align:center;min-height:106px;display:flex;flex-direction:column;justify-content:center;gap:5px}.flow-node strong{font-size:14px}.flow-node span{font-size:12px;color:var(--muted)}.flow-node.blue{border-color:#8fb4df;background:var(--blue-soft)}.flow-node.green{border-color:#92cbb2;background:var(--green-soft)}.flow-arrow{text-align:center;color:var(--muted);font-size:24px}
+.arch-wrap{background:#fff;border:1px solid var(--line);border-radius:16px;padding:14px;overflow:hidden}.arch-wrap svg{width:100%;height:auto;display:block;max-height:480px}.legend{display:flex;flex-wrap:wrap;gap:16px;color:var(--muted);font-size:12px;margin:10px 4px 2px}.dot{display:inline-block;width:9px;height:9px;border-radius:3px;margin-right:6px}.blue{background:#dceafa}.green{background:#dff3e9}.gray{background:#e8edf2}.amber{background:#fff0ce}
+.steps{display:grid;gap:10px}.step{display:grid;grid-template-columns:40px minmax(0,1fr);gap:12px;padding:15px;border:1px solid var(--line);border-radius:13px;background:var(--surface)}.step-no{width:32px;height:32px;border-radius:10px;background:var(--blue-soft);color:var(--blue);font-weight:800;display:grid;place-items:center}.step h3{margin:1px 0 4px;font-size:15px}.step p{margin:0;color:var(--muted);font-size:13px}.step code{font-size:12px}
+.table-wrap{overflow-x:auto;border:1px solid var(--line);border-radius:12px;background:white}table{width:100%;border-collapse:collapse;font-size:13px;min-width:540px}th,td{padding:11px 13px;text-align:left;border-bottom:1px solid var(--line);vertical-align:top}th{background:var(--surface-2);font-weight:800;color:#31465e}tr:last-child td{border-bottom:0}
+.codebox{background:var(--code);color:var(--code-text);border-radius:13px;overflow:hidden;border:1px solid #26384b;margin:12px 0 8px}.code-head{display:flex;justify-content:space-between;align-items:center;padding:9px 13px;background:#1b2c3f;border-bottom:1px solid #34475a;color:#b9c9d9;font-size:12px}.code-head button{border:1px solid #526579;color:#e7eff8;background:#263a50;border-radius:7px;padding:5px 9px;font-size:11px;cursor:pointer}.codebox pre{margin:0;padding:16px;overflow:auto;font-size:12px;line-height:1.62;tab-size:4}.codebox code{font-family:ui-monospace,SFMono-Regular,Consolas,monospace;white-space:pre}
+.inline-code{background:#eef2f6;color:#23476e;border-radius:5px;padding:2px 5px;font-family:ui-monospace,Consolas,monospace;font-size:.9em}.muted{color:var(--muted)}.small{font-size:12px}.metric{padding:16px;border:1px solid var(--line);border-radius:13px;background:var(--surface)}.metric .label{font-size:12px;color:var(--muted)}.metric .value{font-size:27px;font-weight:850;letter-spacing:-.02em}.metric .hint{font-size:11px;color:var(--muted)}
+.calc{display:grid;grid-template-columns:1fr 1fr;gap:18px}.control{margin:9px 0 16px}.control label{display:flex;justify-content:space-between;gap:12px;font-size:13px;font-weight:700}.control input[type=range]{width:100%;accent-color:var(--blue);margin-top:9px}.control input[type=number]{width:100%;padding:9px 10px;border:1px solid var(--line);border-radius:8px;background:white;color:var(--text)}.result-box{background:var(--surface-2);padding:15px;border-radius:12px}.result-grid{display:grid;grid-template-columns:1fr 1fr;gap:10px}.result-grid .value{font-size:25px;font-weight:850}.bar{height:9px;background:#dbe4ed;border-radius:99px;overflow:hidden}.bar>span{display:block;height:100%;background:var(--blue);border-radius:99px;width:40%}
+.sim-controls{display:flex;flex-wrap:wrap;gap:12px}.sim-controls label{display:grid;gap:5px;font-size:12px;color:var(--muted);font-weight:700}.sim-controls select{min-width:155px;border:1px solid var(--line);border-radius:8px;padding:8px;background:white;color:var(--text)}.sim-result{margin-top:14px;padding:16px;border-radius:12px;background:var(--surface-2);border:1px solid var(--line)}
+.pill{display:inline-flex;align-items:center;padding:3px 8px;border-radius:99px;font-size:11px;font-weight:750}.pill.green{background:var(--green-soft);color:var(--green)}.pill.amber{background:var(--amber-soft);color:var(--amber)}.pill.red{background:var(--red-soft);color:var(--red)}
+.checklist{display:grid;gap:9px}.check{display:flex;gap:10px;align-items:flex-start;padding:10px 12px;border:1px solid var(--line);border-radius:9px;background:#fff;font-size:13px}.check input{margin-top:5px;accent-color:var(--green)}.check.done span{text-decoration:line-through;color:var(--muted)}
+footer{margin-top:36px;padding:20px 4px;border-top:1px solid var(--line);color:var(--muted);font-size:12px}.source-list{display:grid;gap:8px}.source-list a{font-size:13px}.note{font-size:12px;color:var(--muted)}
+@media(max-width:950px){.layout{grid-template-columns:1fr}.sidebar{position:relative;top:auto;max-height:none;display:flex;overflow:auto;gap:4px;padding:0 0 8px}.sidebar small{display:none}.sidebar a{white-space:nowrap}.hero{padding:28px}.grid-4{grid-template-columns:repeat(2,1fr)}}
+@media(max-width:650px){.layout{padding:18px 14px 50px}.topbar-inner{padding:10px 14px}.top-actions .btn:first-child{display:none}.hero{padding:24px 20px}.grid-2,.grid-3,.calc{grid-template-columns:1fr}.flow{grid-template-columns:1fr}.flow-arrow{transform:rotate(90deg);height:22px}.grid-4{grid-template-columns:1fr 1fr}.section-head{display:block}.section-head p{margin-top:6px}}
+@media print{.topbar,.sidebar,.top-actions,.copy-btn,.interactive-only{display:none!important}.layout{display:block;max-width:none;padding:0}.hero{background:#234d7b!important;print-color-adjust:exact}.card,.step,.arch-wrap{box-shadow:none;break-inside:avoid}body{background:white}.codebox{break-inside:avoid}section{break-inside:auto}}
+</style>
+</head>
+<body>
+<header class="topbar"><div class="topbar-inner"><div class="brand"><span class="brand-mark">N</span><span>報名系統流量保護指南</span></div><div class="top-actions"><button class="btn" onclick="window.print()">列印 / 另存 PDF</button><button class="btn" id="topCopy">複製核心設定</button></div></div></header>
+<div class="layout">
+<nav class="sidebar" aria-label="頁面導覽">
+  <small>CONTENTS</small>
+  <a href="#summary">方案摘要</a><a href="#architecture">架構與取捨</a><a href="#flow">完整請求流程</a><a href="#nginx-basics">NGINX 基本概念</a><a href="#config">完整設定範例</a><a href="#pods">多 Pod 計算</a><a href="#simulator">流程模擬器</a><a href="#limits">限制與升級路線</a><a href="#rollout">POC / 上線檢查</a><a href="#references">官方文件</a>
+</nav>
+<main>
+<section class="hero" id="summary">
+  <div class="eyebrow">NGINX Open Source · No Redis · No Vendor Code Change</div>
+  <h1>用 Admission Cookie<br>控制新使用者進入速度</h1>
+  <p>在既有 Load Balancer 前方增加 NGINX。未取得 Cookie 的使用者，只有指定入口可以通過 Admission Rate Limit；已取得 Cookie 的使用者，後續 Request 跳過這個入場限流，繼續使用原有報名系統。</p>
+  <div class="hero-tags"><span class="tag">免費版 NGINX</span><span class="tag">純 Configuration</span><span class="tag">不修改廠商程式</span><span class="tag">不需要 Redis</span><span class="tag">不做排隊</span></div>
+</section>
+
+<section>
+ <div class="callout success"><strong>本文件採用的最簡方案：</strong>只限制新進使用者取得 Admission Cookie 的入口流量。不設定 Existing / New Concurrency Limit，也不對已持有 Cookie 的使用者做一般 Request Rate Limit。Cookie 是普通標記，不是登入驗證或安全憑證。</div>
+</section>
+
+<section id="architecture">
+ <div class="section-head"><div><div class="kicker">01 · Architecture</div><h2>整體架構</h2></div><p>NGINX 位於原有 LB 前方</p></div>
+ <div class="arch-wrap">
+ <svg viewBox="0 0 900 440" role="img" aria-label="Browser 到 NGINX Cluster、原有 Load Balancer 與四台 VM 的架構圖">
+  <defs><marker id="arr" markerWidth="8" markerHeight="8" refX="6" refY="3" orient="auto"><path d="M0,0 L6,3 L0,6" fill="#71849a"/></marker></defs>
+  <rect x="300" y="15" width="300" height="58" rx="12" fill="#edf3fa" stroke="#88a9cd" stroke-width="2"/><text x="450" y="39" text-anchor="middle" font-size="18" font-weight="700" fill="#1c3651">Browser / 使用者</text><text x="450" y="58" text-anchor="middle" font-size="12" fill="#536a81">HTTPS Request + Cookie</text>
+  <path d="M450 73 V105" stroke="#71849a" stroke-width="2" marker-end="url(#arr)"/>
+  <rect x="70" y="110" width="760" height="180" rx="16" fill="#f0f6fd" stroke="#6c9dce" stroke-width="2" stroke-dasharray="7 5"/><text x="95" y="135" font-size="13" font-weight="700" fill="#2463a6">新增：NGINX Open Source Cluster（每個 Pod 各自有 Shared Memory Zone）</text>
+  <g><rect x="100" y="155" width="150" height="103" rx="10" fill="#fff" stroke="#7fa7d2"/><text x="175" y="180" text-anchor="middle" font-size="15" font-weight="700" fill="#1e456f">NGINX Pod 1</text><text x="175" y="204" text-anchor="middle" font-size="12" fill="#51677d">map / limit_req</text><text x="175" y="224" text-anchor="middle" font-size="12" fill="#187a58">admission Zone</text><text x="175" y="243" text-anchor="middle" font-size="11" fill="#65778a">5 requests / min</text></g>
+  <g><rect x="300" y="155" width="150" height="103" rx="10" fill="#fff" stroke="#7fa7d2"/><text x="375" y="180" text-anchor="middle" font-size="15" font-weight="700" fill="#1e456f">NGINX Pod 2</text><text x="375" y="204" text-anchor="middle" font-size="12" fill="#51677d">map / limit_req</text><text x="375" y="224" text-anchor="middle" font-size="12" fill="#187a58">admission Zone</text><text x="375" y="243" text-anchor="middle" font-size="11" fill="#65778a">5 requests / min</text></g>
+  <g><rect x="500" y="155" width="150" height="103" rx="10" fill="#fff" stroke="#7fa7d2"/><text x="575" y="180" text-anchor="middle" font-size="15" font-weight="700" fill="#1e456f">NGINX Pod 3</text><text x="575" y="204" text-anchor="middle" font-size="12" fill="#51677d">map / limit_req</text><text x="575" y="224" text-anchor="middle" font-size="12" fill="#187a58">admission Zone</text><text x="575" y="243" text-anchor="middle" font-size="11" fill="#65778a">5 requests / min</text></g>
+  <g><rect x="700" y="155" width="110" height="103" rx="10" fill="#fff" stroke="#7fa7d2"/><text x="755" y="180" text-anchor="middle" font-size="14" font-weight="700" fill="#1e456f">Pod 4</text><text x="755" y="204" text-anchor="middle" font-size="11" fill="#51677d">相同設定</text><text x="755" y="224" text-anchor="middle" font-size="12" fill="#187a58">5 / min</text><text x="755" y="243" text-anchor="middle" font-size="11" fill="#65778a">獨立 Zone</text></g>
+  <path d="M450 290 V322" stroke="#71849a" stroke-width="2" marker-end="url(#arr)"/>
+  <rect x="290" y="326" width="320" height="48" rx="10" fill="#eef1f4" stroke="#9aa8b7" stroke-width="2"/><text x="450" y="346" text-anchor="middle" font-size="16" font-weight="700" fill="#33485d">原有 Load Balancer</text><text x="450" y="363" text-anchor="middle" font-size="11" fill="#647589">保留 Health Check / Persistence</text>
+  <path d="M450 374 V393 M145 393 H755 M145 393 V408 M348 393 V408 M552 393 V408 M755 393 V408" stroke="#71849a" stroke-width="1.7" fill="none"/>
+  <g fill="#f4f6f8" stroke="#9aa8b7"><rect x="90" y="408" width="110" height="26" rx="5"/><rect x="293" y="408" width="110" height="26" rx="5"/><rect x="497" y="408" width="110" height="26" rx="5"/><rect x="700" y="408" width="110" height="26" rx="5"/></g>
+  <g font-size="12" text-anchor="middle" fill="#34495e"><text x="145" y="426">Vendor VM 1</text><text x="348" y="426">Vendor VM 2</text><text x="552" y="426">Vendor VM 3</text><text x="755" y="426">Vendor VM 4</text></g>
+ </svg>
+ <div class="legend"><span><i class="dot blue"></i>新增 NGINX 層</span><span><i class="dot green"></i>入場限流狀態</span><span><i class="dot gray"></i>既有廠商架構</span></div>
+ </div>
+ <div class="grid-2" style="margin-top:14px">
+  <div class="card"><h3>NGINX 負責</h3><p>檢查 Admission Cookie、限制沒有 Cookie 的入口 Request、在成功 Response 加上 Cookie、超額時回傳靜態忙碌頁。</p></div>
+  <div class="card"><h3>原有 Load Balancer 負責</h3><p>維持原有的 VM 分流、Health Check、Session Persistence。NGINX 的 upstream 指向原有 LB VIP。</p></div>
+ </div>
+ <div class="callout warning" style="margin-top:14px"><strong>前提：</strong>使用者的 HTTPS 必須在 NGINX 終止，讓 NGINX 能讀取 Cookie；NGINX 再以 HTTP 或 HTTPS 轉送到原有 LB。Firewall / Routing 必須避免使用者繞過 NGINX 直接連到原有 LB。</div>
+</section>
+
+<section id="flow">
+ <div class="section-head"><div><div class="kicker">02 · Request lifecycle</div><h2>從 Request 到 Response：完整順序</h2></div><p>新使用者與已入場使用者走不同分支</p></div>
+ <div class="card">
+  <h3>情境 A：User A 第一次進入，沒有 Cookie</h3>
+  <div class="steps">
+   <div class="step"><div class="step-no">1</div><div><h3>Browser 發出首頁 GET</h3><p><code>GET /</code>，Request Header 沒有 <code>reg_admission</code>。</p></div></div>
+   <div class="step"><div class="step-no">2</div><div><h3>NGINX 的 map 判斷 Cookie</h3><p><code>$cookie_reg_admission</code> 是空值，因此 <code>$admission_key = registration</code>。此 Request 被分類為新進入口。</p></div></div>
+   <div class="step"><div class="step-no">3</div><div><h3>limit_req 使用 admission Zone 檢查速率</h3><p>例如每 Pod <code>5r/m</code>。沒有設定 burst 時，超過目前速率的 Request 會直接被拒絕，不會排隊等待。</p></div></div>
+   <div class="step"><div class="step-no">4</div><div><h3>通過後才 proxy_pass 到既有 LB</h3><p>廠商系統照原本流程處理首頁，NGINX 不需要了解廠商內部程式。</p></div></div>
+   <div class="step"><div class="step-no">5</div><div><h3>Response 回到 NGINX，附加 Set-Cookie</h3><p>若 Response 是 NGINX <code>add_header</code> 支援的成功 / 轉址狀態，且符合首頁 GET 條件，便附加 <code>reg_admission=1</code>。</p></div></div>
+   <div class="step"><div class="step-no">6</div><div><h3>Browser 儲存 Cookie</h3><p>後續同一個 Browser 對同一網站的 Request 會自動帶上 Cookie。Cookie 的有效期限從 Response 設定時開始計算。</p></div></div>
+  </div>
+ </div>
+ <div class="card" style="margin-top:14px">
+  <h3>情境 B：User A 已有 Cookie，再操作報名系統</h3>
+  <div class="flow">
+   <div class="flow-node green"><strong>Browser</strong><span>Cookie: reg_admission=1</span></div><div class="flow-arrow">→</div>
+   <div class="flow-node blue"><strong>NGINX map</strong><span>Key = 空字串</span></div><div class="flow-arrow">→</div>
+   <div class="flow-node green"><strong>既有 LB / VM</strong><span>跳過 Admission Rate Limit</span></div>
+  </div>
+  <p style="font-size:13px;margin-top:13px">User A 的 Request 即使被 Kubernetes Service 分配到另一個 NGINX Pod，也可以因為 Browser 帶著相同 Cookie 而通過 Admission 判斷；但每個 Pod 的限流 Zone 狀態是獨立的。</p>
+ </div>
+ <div class="callout danger" style="margin-top:14px"><strong>重要例外：</strong>Cookie 過期後 Browser 不再傳送它。如果使用者正在表單中途操作，而 Cookie 已過期，未帶 Cookie 的非首頁 Request 會被拒絕。因此 TTL 必須長於一般使用者可能完成操作的時間，或另行設計續期機制。</div>
+</section>
+
+<section id="nginx-basics">
+ <div class="section-head"><div><div class="kicker">03 · NGINX concepts</div><h2>先弄懂 5 個核心名詞</h2></div><p>這些都是 NGINX Open Source 原生功能</p></div>
+ <div class="grid-2">
+  <div class="card"><h3>1. map：判斷 / 分類</h3><p>依照 Cookie 值，產生另一個 NGINX 變數。類似 IF / ELSE，但不會直接拒絕 Request。</p><code class="inline-code">map $cookie_reg_admission $admission_key</code></div>
+  <div class="card"><h3>2. Zone：限流狀態儲存區</h3><p>一塊 Shared Memory，用來儲存 Key 對應的速率狀態或連線數狀態。不是 Queue，也不是 Cookie 儲存區。</p><code class="inline-code">zone=admission:1m</code></div>
+  <div class="card"><h3>3. limit_req_zone：定義規則</h3><p>在 <code>http</code> 層定義用哪個 Key 分組、使用哪個 Zone、允許多快。</p><code class="inline-code">rate=5r/m</code></div>
+  <div class="card"><h3>4. limit_req：套用規則</h3><p>在 <code>location</code> 或 <code>server</code> 套用前面定義的 Zone。沒有它，單獨定義 Zone 不會在該處執行限流。</p><code class="inline-code">limit_req zone=admission;</code></div>
+  <div class="card"><h3>5. add_header：回應時加 Cookie</h3><p>在符合條件的 Response Header 加上 <code>Set-Cookie</code>。它不會在 Request 進來時執行，也不會自行做速率控制。</p><code class="inline-code">add_header Set-Cookie $grant_cookie;</code></div>
+  <div class="card"><h3>空字串 Key 的意義</h3><p>NGINX 的 <code>limit_req</code> 對空字串 Key 不建立限流紀錄，也不套用該 Key 的速率限制。這就是有 Cookie 的使用者可以跳過 Admission Zone 的關鍵。</p><code class="inline-code">"1" "";</code></div>
+ </div>
+ <div class="callout" style="margin-top:14px"><strong>一句話記憶：</strong><code>map</code> 決定「算誰」；<code>limit_req_zone</code> 定義「怎麼算、算多快」；<code>limit_req</code> 決定「在哪裡執行」；<code>add_header</code> 在成功 Response 時「發入場 Cookie」。</div>
+</section>
+
+<section id="config">
+ <div class="section-head"><div><div class="kicker">04 · Configuration</div><h2>完整 POC 設定範例</h2></div><p>可複製後依環境修改</p></div>
+ <div class="callout warning"><strong>使用前先替換：</strong>報名網域、原有 LB VIP、憑證路徑、LB 憑證名稱與 CA 路徑。此設定假設唯一允許新使用者入場的入口是 <code>GET /</code>。若實際入口不同，必須修改 map 規則。</div>
+ <div class="codebox"><div class="code-head"><span>registration.conf · http 區塊內</span><button class="copy-btn" data-copy="mainConfig">複製完整設定</button></div><pre><code id="mainConfig"># =====================================================
+# 1. 根據 Admission Cookie 決定限流 Key
+# =====================================================
+map $cookie_reg_admission $admission_key {
+    default "registration";  # 沒有 Cookie 或值不是 1
+    "1"     "";              # 有 Cookie：空字串，跳過此 Zone
+}
+
+# =====================================================
+# 2. 分類 Request：pass / grant / reject
+# =====================================================
+map "$admission_key:$request_method:$uri" $admission_action {
+    default reject;
+    "registration:GET:/" grant;  # 新使用者只能由首頁入場
+    ~^: pass;                     # 已有 Cookie：允許正常路徑
+}
+
+# =====================================================
+# 3. 根據分類準備 Cookie
+# =====================================================
+map $admission_action $grant_cookie {
+    default "";
+    grant "reg_admission=1; Path=/; Max-Age=600; Secure; HttpOnly; SameSite=Lax";
+}
+
+# =====================================================
+# 4. 定義 Admission Zone（每個 Pod 各自一份）
+# =====================================================
+limit_req_zone $admission_key
+    zone=admission:1m rate=5r/m;
+
+# =====================================================
+# 5. 指向既有 Load Balancer
+# =====================================================
+upstream existing_lb {
+    server 10.10.10.100:443;
+}
+
+# =====================================================
+# 6. 報名網站
+# =====================================================
+server {
+    listen 443 ssl;
+    server_name registration.company.com;
+
+    ssl_certificate     /etc/nginx/tls/server.crt;
+    ssl_certificate_key /etc/nginx/tls/server.key;
+
+    # NGINX 自己產生的 503 導向內部靜態頁
+    error_page 503 /__busy.html;
+    limit_req_status 503;
+
+    location / {
+        # 沒 Cookie 又不是指定首頁 GET：不准直通後端
+        if ($admission_action = reject) {
+            return 503;
+        }
+
+        # 只有沒有 Cookie 的首頁 GET 會有非空 Key，因而受限
+        limit_req zone=admission;
+
+        # 成功 / 轉址 Response 符合條件時才附加 Cookie
+        # 不加 always，避免 503 也發 Cookie
+        add_header Set-Cookie $grant_cookie;
+
+        # 轉送原有 LB；以下 TLS 參數需依 LB 憑證調整
+        proxy_pass https://existing_lb;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+
+        proxy_ssl_server_name on;
+        proxy_ssl_name registration.company.com;
+        proxy_ssl_verify on;
+        proxy_ssl_trusted_certificate /etc/nginx/tls/ca.pem;
+
+        # 避免 NGINX 自動重送不確定結果的報名交易
+        proxy_next_upstream off;
+        proxy_cache off;
+    }
+
+    # 只給 NGINX 內部錯誤轉址使用的靜態忙碌頁
+    location = /__busy.html {
+        internal;
+        alias /var/www/admission/busy.html;
+        add_header Retry-After 30 always;
+        add_header Cache-Control "no-store" always;
+    }
+}</code></pre></div>
+ <div class="callout danger"><strong>不可直接照抄上線：</strong>這是 POC 範本，不是已在你們環境驗證的成品。尤其要測試 SSO、登入 Cookie、首頁 Redirect、API 路徑、TLS/SNI、既有 LB Persistence、Response Header，以及原本是否另有 <code>add_header</code>。NGINX 的 <code>add_header</code> 繼承規則可能影響上層安全 Header。</div>
+ <h3 style="margin:20px 0 8px">忙碌頁 busy.html</h3>
+ <div class="codebox"><div class="code-head"><span>busy.html</span><button class="copy-btn" data-copy="busyCode">複製 HTML</button></div><pre><code id="busyCode">&lt;!doctype html&gt;
+&lt;html lang="zh-TW"&gt;
+&lt;head&gt;
+  &lt;meta charset="utf-8"&gt;
+  &lt;meta name="viewport" content="width=device-width, initial-scale=1"&gt;
+  &lt;title&gt;目前報名人數較多&lt;/title&gt;
+&lt;/head&gt;
+&lt;body&gt;
+  &lt;h2&gt;目前報名人數較多&lt;/h2&gt;
+  &lt;p&gt;為維持報名系統穩定，目前正在進行流量管控。&lt;/p&gt;
+  &lt;p&gt;請於 30～60 秒後重新進入報名系統，請勿連續重新整理。&lt;/p&gt;
+  &lt;a href="/"&gt;重新進入報名系統&lt;/a&gt;
+&lt;/body&gt;
+&lt;/html&gt;</code></pre></div>
+ <h3 style="margin:20px 0 8px">設定檔的放置位置</h3>
+ <div class="table-wrap"><table><thead><tr><th>設定</th><th>應放位置</th><th>原因</th></tr></thead><tbody>
+ <tr><td><code>map</code></td><td><code>http</code></td><td>產生整個 HTTP Context 可用的變數</td></tr>
+ <tr><td><code>limit_req_zone</code></td><td><code>http</code></td><td>建立共享限流狀態區</td></tr>
+ <tr><td><code>upstream</code></td><td><code>http</code></td><td>定義原有 LB 群組</td></tr>
+ <tr><td><code>server</code></td><td><code>http</code> 內</td><td>定義網站與 HTTPS</td></tr>
+ <tr><td><code>limit_req</code></td><td><code>location</code> / <code>server</code></td><td>真正套用限流規則</td></tr>
+ <tr><td><code>add_header</code> / <code>proxy_pass</code></td><td><code>location</code></td><td>處理 Response 與轉送後端</td></tr>
+ </tbody></table></div>
+</section>
+
+<section id="pods">
+ <div class="section-head"><div><div class="kicker">05 · Kubernetes replicas</div><h2>多個 NGINX Pod 如何計算速率？</h2></div><p>免費版沒有跨 Pod Zone 同步</p></div>
+ <p class="muted">同一 Pod 的多個 Worker 共用該 Pod 的 Zone；不同 Pod 的 Zone 是獨立的。因此要用「每個 Pod 的 Rate × Pod 數量」估算 Cluster 的最高放行速率。</p>
+ <div class="calc card">
+  <div>
+   <div class="control"><label for="podCount">最大 Pod 數量 <strong id="podCountValue">4</strong></label><input id="podCount" type="range" min="1" max="16" value="4"></div>
+   <div class="control"><label for="targetRate">希望 Cluster 每分鐘最多放行 <strong id="targetRateValue">20</strong></label><input id="targetRate" type="range" min="5" max="200" step="5" value="20"></div>
+   <div class="control"><label for="ttl">Cookie TTL（分鐘） <strong id="ttlValue">10</strong></label><input id="ttl" type="range" min="5" max="60" step="5" value="10"></div>
+  </div>
+  <div class="result-box">
+   <div class="result-grid">
+    <div><div class="label">每 Pod 設定 rate</div><div class="value" id="perPodRate">5</div><div class="hint">requests / min</div></div>
+    <div><div class="label">Cluster 理論上限</div><div class="value" id="clusterRate">20</div><div class="hint">requests / min</div></div>
+    <div><div class="label">平均單 Pod 間隔</div><div class="value" id="interval">12</div><div class="hint">秒 / 次</div></div>
+    <div><div class="label">未到期 Cookie 粗估</div><div class="value" id="activeTickets">200</div><div class="hint">張（不是實際活躍人數）</div></div>
+   </div>
+   <p class="small" id="rateConfig" style="margin-top:14px;color:var(--muted)">每個 Pod：rate=5r/m</p>
+  </div>
+ </div>
+ <div class="callout warning" style="margin-top:14px"><strong>計算限制：</strong>這是近似估算，不是全域精準上限。若 4 個 Pod 各自 5r/m，Cluster 理論上約 20 次/min；但負載分配不均會讓實際放行少於此值。若 HPA 或 Rolling Update 使同時存在的 Pod 超過設定值，總放行能力也會提高。應依最大可能同時存在的 Pod 數（包含 maxSurge）分配每 Pod Rate。</div>
+ <div class="grid-2" style="margin-top:14px">
+  <div class="card"><h3>Zone 在 Pod 內共享</h3><p>Pod 1 的 Worker 1～4 共用同一份 admission Zone。</p></div>
+  <div class="card"><h3>Zone 不跨 Pod 共享</h3><p>Pod 1 與 Pod 2 的 admission Zone 完全獨立；相同 Zone 名稱不代表相同記憶體。</p></div>
+ </div>
+</section>
+
+<section id="simulator">
+ <div class="section-head"><div><div class="kicker">06 · Interactive walkthrough</div><h2>Request 流程模擬器</h2></div><p>切換條件，查看 NGINX 的判斷</p></div>
+ <div class="card">
+  <div class="sim-controls">
+   <label>Cookie 狀態<select id="simCookie"><option value="none">沒有 Cookie</option><option value="yes">reg_admission=1</option><option value="bad">其他值 / 無效值</option></select></label>
+   <label>HTTP Method<select id="simMethod"><option>GET</option><option>POST</option></select></label>
+   <label>URL<select id="simUri"><option value="/">/（入口首頁）</option><option value="/activity">/activity</option><option value="/api/register">/api/register</option></select></label>
+   <label>入口限流狀態<select id="simRate"><option value="allow">通過 Rate Limit</option><option value="deny">超過 Rate Limit</option></select></label>
+   <label>後端回應<select id="simResponse"><option value="200">200 OK</option><option value="302">302 Redirect</option><option value="500">500 Error</option></select></label>
+  </div>
+  <div class="sim-result" id="simResult" aria-live="polite"></div>
+ </div>
+</section>
+
+<section id="limits">
+ <div class="section-head"><div><div class="kicker">07 · Trade-offs</div><h2>這個簡化方案做得到與做不到的事</h2></div><p>先求快速止血，不是假裝精準容量管理</p></div>
+ <div class="grid-2">
+  <div class="card"><h3><span class="pill green">做得到</span></h3><ul><li>控制沒有 Cookie 的入口 Request 通過速度。</li><li>讓有 Cookie 的 Browser 跳過 Admission Rate Limit。</li><li>超過速率時在 NGINX 回傳靜態忙碌頁，不進入廠商 LB。</li><li>不修改廠商程式、不需要 Redis、不需要 njs。</li><li>同一 Browser 在不同 NGINX Pod 間攜帶 Cookie，仍可被辨識。</li></ul></div>
+  <div class="card"><h3><span class="pill red">做不到</span></h3><ul><li>不知道目前有多少人真正正在操作。</li><li>使用者提早離開時，不會立即回收名額。</li><li>不能阻止持有 Cookie 的使用者持續送出大量 Request。</li><li>普通 Cookie 可被偽造或複製，不可當成安全驗證。</li><li>不同 Pod 的限流狀態不會同步，不能精準控制全 Cluster 總額。</li></ul></div>
+ </div>
+ <div class="card" style="margin-top:14px"><h3>Cookie TTL 的取捨</h3><p>例如每個 Pod 5 次/min、4 個 Pod、Cookie TTL 10 分鐘，穩定持續放行下，約有 200 張未到期 Cookie。這不代表 200 人仍在使用系統：有人可能早已離開；也可能有人正在填表但 Cookie 到期。</p><div class="callout warning">Cookie TTL 應長於典型報名操作時間。TTL 太短容易讓使用者操作到一半失去入場資格；TTL 太長則增加閒置 Cookie 占用名額的時間。</div></div>
+ <div class="card" style="margin-top:14px"><h3>若未來真的要「有人離開就補一個人」</h3><div class="flow"><div class="flow-node"><strong>NGINX</strong><span>入口與反向代理</span></div><div class="flow-arrow">→</div><div class="flow-node blue"><strong>Admission Service</strong><span>租約 / Idle Timeout / 原子保留</span></div><div class="flow-arrow">→</div><div class="flow-node green"><strong>Redis</strong><span>跨 Pod 共用 Active Session</span></div></div><p>這是下一階段的 Stateful Admission Control。每位使用者有獨立 Admission ID，服務端記錄 Last Active，閒置逾時便釋放名額。跨多 Pod 要可靠地做 200 人全域容量控制，需要中央共用狀態及原子操作。僅靠 NGINX 的本機 Zone 或 Log 無法提供相同保證。</p></div>
+</section>
+
+<section id="rollout">
+ <div class="section-head"><div><div class="kicker">08 · POC & rollout</div><h2>POC 與上線檢查清單</h2></div><p>先測試，不直接切正式 DNS</p></div>
+ <div class="card">
+  <div class="checklist" id="checklist">
+   <label class="check"><input type="checkbox"><span>確認報名系統唯一允許新使用者進入的入口 URL（範例為 GET /）。</span></label>
+   <label class="check"><input type="checkbox"><span>確認 HTTPS 在 NGINX 終止，NGINX 到原有 LB 的 TLS / Host / SNI / CA 設定正確。</span></label>
+   <label class="check"><input type="checkbox"><span>確認未帶 Cookie 直接打深層頁面或 API 時，會被拒絕且不會進入廠商 LB。</span></label>
+   <label class="check"><input type="checkbox"><span>確認首次 GET / 通過限流後，Response 有 Set-Cookie；被限流的 503 沒有 Cookie。</span></label>
+   <label class="check"><input type="checkbox"><span>確認同一 Browser 帶 Cookie 進行首頁、靜態資源、登入、API、報名 POST 都能正常經過 NGINX。</span></label>
+   <label class="check"><input type="checkbox"><span>確認 Cookie TTL 大於一般報名操作時間，並測試 Cookie 到期時的使用者體驗。</span></label>
+   <label class="check"><input type="checkbox"><span>確認原有 SSO、JSESSIONID / 登入 Cookie、Response Set-Cookie、Redirect 均正常。</span></label>
+   <label class="check"><input type="checkbox"><span>確認原有 LB 的 Source-IP Persistence：NGINX 可能讓 LB 看到 NGINX Pod IP，而非真實用戶 IP。</span></label>
+   <label class="check"><input type="checkbox"><span>確認 Pod 最大數量、HPA maxReplicas、Rolling Update maxSurge，避免 Cluster 放行速率意外提高。</span></label>
+   <label class="check"><input type="checkbox"><span>確認使用者無法繞過 NGINX 直接連原有 LB，並準備 DNS / Routing rollback。</span></label>
+   <label class="check"><input type="checkbox"><span>使用測試活動執行突發流量測試，觀察後端 P95、5xx、Timeout、CPU、Memory。</span></label>
+  </div>
+  <div style="margin-top:14px;display:flex;align-items:center;gap:12px"><div class="bar" style="flex:1"><span id="checkProgress" style="width:0%"></span></div><strong id="checkCount" class="small">0 / 11 完成</strong></div>
+ </div>
+ <div class="callout danger" style="margin-top:14px"><strong>主要風險：</strong>此 MVP 沒有 Global Concurrency / Global Request Limit。已取得 Cookie 的使用者不會被 Admission 限流，但如果他們同時大量操作，仍可能使廠商系統超載。這個方案是入口節流，不等於後端容量保證。應先保守設定 Rate 並做完整壓測。</div>
+</section>
+
+<section id="references">
+ <div class="section-head"><div><div class="kicker">09 · References</div><h2>NGINX 官方文件</h2></div><p>以 Open Source 官方指令文件為準</p></div>
+ <div class="card source-list">
+  <a href="https://nginx.org/en/docs/http/ngx_http_limit_req_module.html" target="_blank" rel="noopener">ngx_http_limit_req_module — limit_req_zone、limit_req、burst、空字串 Key</a>
+  <a href="https://nginx.org/en/docs/http/ngx_http_map_module.html" target="_blank" rel="noopener">ngx_http_map_module — map 指令與變數對應</a>
+  <a href="https://nginx.org/en/docs/http/ngx_http_headers_module.html" target="_blank" rel="noopener">ngx_http_headers_module — add_header 的狀態碼與繼承行為</a>
+  <a href="https://nginx.org/en/docs/http/ngx_http_proxy_module.html" target="_blank" rel="noopener">ngx_http_proxy_module — proxy_pass、proxy_set_header、proxy_next_upstream</a>
+  <a href="https://nginx.org/en/docs/http/ngx_http_core_module.html#error_page" target="_blank" rel="noopener">ngx_http_core_module — error_page 與 internal</a>
+  <a href="https://nginx.org/en/docs/http/ngx_http_limit_conn_module.html" target="_blank" rel="noopener">ngx_http_limit_conn_module — limit_conn_zone、limit_conn（本方案未啟用）</a>
+ </div>
+</section>
+<footer>
+ <strong>文件定位：</strong>這是一份 NGINX Open Source Admission Cookie MVP 設計說明與 POC 範本，不是已在使用者環境驗證的正式設定。部署前請由 Infra / Network 團隊依 NGINX 版本、TLS、Ingress、LB Persistence、SSO 與實際入口 URL 調整及測試。<br>
+ <span>版本：2026-12-03 · 語言：繁體中文 · 不依賴外部 JavaScript / CSS CDN</span>
+</footer>
+</main>
+</div>
+<script>
+const mainConfig = document.getElementById('mainConfig').textContent;
+document.getElementById('topCopy').addEventListener('click',()=>copyText(mainConfig,document.getElementById('topCopy')));
+async function copyText(text,button){
+  try{await navigator.clipboard.writeText(text);const old=button.textContent;button.textContent='已複製';setTimeout(()=>button.textContent=old,1400)}
+  catch(e){const ta=document.createElement('textarea');ta.value=text;document.body.appendChild(ta);ta.select();document.execCommand('copy');ta.remove();const old=button.textContent;button.textContent='已複製';setTimeout(()=>button.textContent=old,1400)}
+}
+document.querySelectorAll('[data-copy]').forEach(b=>b.addEventListener('click',()=>copyText(document.getElementById(b.dataset.copy).textContent,b)));
+const podCount=document.getElementById('podCount'),targetRate=document.getElementById('targetRate'),ttl=document.getElementById('ttl');
+function updateCalc(){
+ const pods=+podCount.value,target=+targetRate.value,minutes=+ttl.value;
+ const each=Math.floor(target/pods),actual=each*pods;
+ document.getElementById('podCountValue').textContent=pods;
+ document.getElementById('targetRateValue').textContent=target;
+ document.getElementById('ttlValue').textContent=minutes;
+ document.getElementById('perPodRate').textContent=each;
+ document.getElementById('clusterRate').textContent=actual;
+ document.getElementById('interval').textContent=each?((60/each).toFixed(1)):'—';
+ document.getElementById('activeTickets').textContent=(actual*minutes).toLocaleString();
+ document.getElementById('rateConfig').textContent=`每個 Pod：rate=${each}r/m；Cluster 估算上限 ${actual} 次/min。`;
+}
+[podCount,targetRate,ttl].forEach(x=>x.addEventListener('input',updateCalc));updateCalc();
+const simCookie=document.getElementById('simCookie'),simMethod=document.getElementById('simMethod'),simUri=document.getElementById('simUri'),simRate=document.getElementById('simRate'),simResponse=document.getElementById('simResponse');
+function updateSim(){
+ const cookie=simCookie.value,method=simMethod.value,uri=simUri.value,rate=simRate.value,response=simResponse.value;
+ const admitted=cookie==='yes';
+ let action='reject';
+ if(admitted)action='pass';
+ else if(method==='GET'&&uri==='/')action='grant';
+ let html='';
+ html+=`<div><span class="pill ${action==='reject'?'red':action==='grant'?'amber':'green'}">${action.toUpperCase()}</span> <strong style="margin-left:8px">map 分類結果</strong></div>`;
+ if(action==='reject'){
+   html+=`<p>這個 Request 沒有有效 Cookie，而且不是允許的新使用者入口 <code>GET /</code>。NGINX 回傳 503 靜態忙碌頁，不轉送後端。</p><p><strong>Admission Zone：</strong>不走入口放行流程；不發 Cookie。</p>`;
+ }else if(action==='grant'&&rate==='deny'){
+   html+=`<p>Request 是沒有 Cookie 的首頁 GET，但 Admission Zone 判定超過速率。</p><p><strong>結果：</strong>HTTP 503 + busy.html；沒有 Set-Cookie；不進入後端。</p>`;
+ }else if(action==='grant'){
+   html+=`<p>Request 是沒有 Cookie 的首頁 GET，且通過 Admission Zone。</p><p><strong>流程：</strong>轉送既有 LB；若後端回應狀態符合 add_header 規則（例如 200 / 302），NGINX 附加 Admission Cookie。</p>`;
+   if(response==='500')html+=`<p class="callout warning">本次選擇後端 500：預設 add_header 不會在 500 回應附加 Cookie，使用者不會取得入場標記。</p>`;
+   else html+=`<p><strong>Response：</strong>Set-Cookie: reg_admission=1; Max-Age=600; Path=/; Secure; HttpOnly; SameSite=Lax</p>`;
+ }else{
+   html+=`<p>Request 已帶 Admission Cookie，因此 admission_key 是空字串，跳過 Admission Zone。NGINX 直接轉送至既有 LB，不重新發 Cookie。</p>`;
+   if(response==='500')html+=`<p>後端回傳 500；NGINX 會保留上游錯誤回應（proxy_intercept_errors off）。</p>`;
+ }
+ document.getElementById('simResult').innerHTML=html;
+}
+[simCookie,simMethod,simUri,simRate,simResponse].forEach(x=>x.addEventListener('change',updateSim));updateSim();
+const checks=[...document.querySelectorAll('#checklist input')];
+function updateChecks(){const n=checks.filter(x=>x.checked).length;document.getElementById('checkCount').textContent=`${n} / ${checks.length} 完成`;document.getElementById('checkProgress').style.width=(n/checks.length*100)+'%';checks.forEach(x=>x.closest('.check').classList.toggle('done',x.checked));}
+checks.forEach(x=>x.addEventListener('change',updateChecks));
+const links=[...document.querySelectorAll('.sidebar a')];const sections=links.map(a=>document.querySelector(a.getAttribute('href'))).filter(Boolean);
+const obs=new IntersectionObserver(entries=>entries.forEach(e=>{if(e.isIntersecting){links.forEach(a=>a.classList.toggle('active',a.getAttribute('href')==='#'+e.target.id));}}),{rootMargin:'-20% 0px -70% 0px'});sections.forEach(s=>obs.observe(s));
+</script>
+</body>
+</html>

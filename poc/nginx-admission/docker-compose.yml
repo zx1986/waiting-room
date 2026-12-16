@@ -1,0 +1,23 @@
+# Local POC for NGINX Open Source Admission Cookie (2 independent NGINX pods + 1 backend).
+#   docker compose -f poc/nginx-admission/docker-compose.yml up -d
+
+services:
+  nginx-pod1:
+    image: nginx:1.29-alpine
+    ports: ["127.0.0.1:18081:80"]
+    volumes:
+      - ./nginx.conf:/etc/nginx/conf.d/default.conf:ro
+      - ./busy.html:/var/www/admission/busy.html:ro
+    depends_on: [backend]
+
+  nginx-pod2:
+    image: nginx:1.29-alpine
+    ports: ["127.0.0.1:18082:80"]
+    volumes:
+      - ./nginx.conf:/etc/nginx/conf.d/default.conf:ro
+      - ./busy.html:/var/www/admission/busy.html:ro
+    depends_on: [backend]
+
+  backend:
+    image: traefik/whoami:latest
+    command: --name registration-backend
