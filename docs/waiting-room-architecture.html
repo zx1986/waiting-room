@@ -1,0 +1,572 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="description" content="Waiting Room（多站點虛擬等候室）運作架構、請求決策流程、Redis Lua 原子操作與故障模式完整說明。">
+<title>Waiting Room 運作架構與流程說明</title>
+<style>
+:root{
+  --bg:#f3f4f6;--surface:#ffffff;--surface-2:#f7f8fa;--text:#1f2328;--sub:#4b525c;--muted:#6b7280;
+  --line:#e2e5ea;--accent:#374151;--accent-soft:#eef0f3;
+  --blue:#2563eb;--blue-soft:#eff6ff;--green:#15803d;--green-soft:#f0fdf4;
+  --amber:#b45309;--amber-soft:#fffbeb;--red:#b91c1c;--red-soft:#fef2f2;
+  --code:#181c22;--code-text:#e5e7eb;--shadow:0 6px 24px rgba(17,24,39,.05);--radius:14px;
+}
+*{box-sizing:border-box}
+html{scroll-behavior:smooth;scroll-padding-top:84px}
+body{margin:0;background:var(--bg);color:var(--text);font-family:system-ui,-apple-system,"PingFang TC","Noto Sans TC","Segoe UI",Roboto,sans-serif;line-height:1.72;font-size:15px}
+a{color:var(--accent);text-decoration:none}a:hover{text-decoration:underline}
+button,select{font:inherit}
+code{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:.88em}
+.ic{background:var(--accent-soft);color:#1f2937;padding:2px 6px;border-radius:5px}
+
+.topbar{position:sticky;top:0;z-index:20;background:rgba(255,255,255,.92);backdrop-filter:blur(10px);border-bottom:1px solid var(--line)}
+.topbar-inner{max-width:1220px;margin:auto;padding:12px 24px;display:flex;align-items:center;justify-content:space-between;gap:16px}
+.brand{font-weight:800;display:flex;align-items:center;gap:10px;color:var(--text)}
+.brand-mark{width:30px;height:30px;border-radius:8px;background:var(--accent);color:#fff;display:grid;place-items:center;font-weight:800;font-size:13px;letter-spacing:-.02em}
+.btn{border:1px solid var(--line);background:var(--surface);color:var(--text);padding:7px 12px;border-radius:8px;cursor:pointer;font-size:13px}.btn:hover{background:var(--surface-2)}
+
+.layout{max-width:1220px;margin:0 auto;padding:28px 24px 72px;display:grid;grid-template-columns:230px minmax(0,1fr);gap:28px}
+.sidebar{position:sticky;top:74px;align-self:start;max-height:calc(100vh - 92px);overflow:auto;padding:10px 6px 10px 0}
+.sidebar small{display:block;color:var(--muted);font-weight:800;font-size:11px;letter-spacing:.08em;margin:6px 0 10px 12px}
+.sidebar a{display:block;color:var(--muted);padding:7px 12px;border-radius:8px;font-size:13px;margin-bottom:2px}
+.sidebar a:hover,.sidebar a.active{background:var(--surface);color:var(--text);font-weight:700;text-decoration:none;box-shadow:0 1px 2px rgba(0,0,0,.04)}
+
+main{min-width:0}
+.hero{padding:34px 36px;border-radius:20px;background:linear-gradient(135deg,#2b313a,#3f4752 60%,#586270);color:#fff;box-shadow:var(--shadow);position:relative;overflow:hidden}
+.hero:after{content:"";position:absolute;width:280px;height:280px;border:1px solid rgba(255,255,255,.12);border-radius:50%;right:-80px;top:-100px;box-shadow:0 0 0 36px rgba(255,255,255,.03),0 0 0 76px rgba(255,255,255,.02)}
+.eyebrow{font-size:12px;letter-spacing:.09em;text-transform:uppercase;color:#d1d5db;font-weight:700}
+.hero h1{font-size:clamp(26px,3.6vw,38px);line-height:1.25;margin:10px 0 12px;max-width:760px}
+.hero p{font-size:15px;max-width:740px;color:#e5e7eb;margin:0}
+.hero-tags{display:flex;gap:8px;flex-wrap:wrap;margin-top:20px}
+.tag{font-size:12px;border:1px solid rgba(255,255,255,.22);background:rgba(255,255,255,.09);padding:4px 10px;border-radius:999px}
+
+section{margin-top:32px;scroll-margin-top:86px}
+.section-head{display:flex;align-items:flex-end;justify-content:space-between;gap:12px;margin:0 0 14px}
+.section-head h2{font-size:22px;line-height:1.3;margin:0}
+.section-head p{color:var(--muted);font-size:13px;margin:0}
+.kicker{color:var(--muted);font-size:11px;font-weight:800;letter-spacing:.09em;text-transform:uppercase;margin-bottom:4px}
+
+.card{background:var(--surface);border:1px solid var(--line);border-radius:var(--radius);padding:20px;box-shadow:var(--shadow)}
+.card h3{font-size:16px;margin:0 0 8px}.card p{margin:6px 0;color:var(--sub)}.card ul{margin:8px 0 0;padding-left:18px;color:var(--sub)}.card li{margin:4px 0}
+.grid-2{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px}
+.grid-3{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:14px}
+.grid-4{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px}
+
+.callout{border-left:4px solid var(--accent);background:var(--surface-2);padding:13px 16px;border-radius:8px;color:var(--sub);font-size:14px}
+.callout.info{border-color:var(--blue);background:var(--blue-soft);color:#1e3a8a}
+.callout.success{border-color:var(--green);background:var(--green-soft);color:#14532d}
+.callout.warning{border-color:var(--amber);background:var(--amber-soft);color:#78350f}
+.callout.danger{border-color:var(--red);background:var(--red-soft);color:#7f1d1d}
+
+.arch-wrap{background:var(--surface);border:1px solid var(--line);border-radius:var(--radius);padding:16px;box-shadow:var(--shadow);overflow:hidden}
+.arch-wrap svg{width:100%;height:auto;display:block}
+.legend{display:flex;flex-wrap:wrap;gap:16px;color:var(--muted);font-size:12px;margin:12px 4px 2px}
+.dot{display:inline-block;width:9px;height:9px;border-radius:3px;margin-right:6px}
+
+.steps{display:grid;gap:10px}
+.step{display:grid;grid-template-columns:36px minmax(0,1fr);gap:12px;padding:14px 16px;border:1px solid var(--line);border-radius:12px;background:var(--surface-2)}
+.step-no{width:30px;height:30px;border-radius:8px;background:var(--accent);color:#fff;font-weight:800;font-size:13px;display:grid;place-items:center}
+.step h4{margin:1px 0 4px;font-size:15px}.step p{margin:0;color:var(--sub);font-size:13.5px}
+
+.table-wrap{overflow-x:auto;border:1px solid var(--line);border-radius:12px;background:var(--surface)}
+table{width:100%;border-collapse:collapse;font-size:13.5px;min-width:560px}
+th,td{padding:11px 13px;text-align:left;border-bottom:1px solid var(--line);vertical-align:top}
+th{background:var(--surface-2);font-weight:700;color:var(--text)}
+tr:last-child td{border-bottom:0}
+
+.codebox{background:var(--code);color:var(--code-text);border-radius:12px;overflow:hidden;border:1px solid #2b313a;margin:10px 0}
+.code-head{padding:8px 14px;background:#22272f;border-bottom:1px solid #303742;color:#9ca3af;font-size:12px;display:flex;justify-content:space-between}
+.codebox pre{margin:0;padding:14px 16px;overflow:auto;font-size:12.5px;line-height:1.6}
+
+.pill{display:inline-flex;align-items:center;padding:2px 9px;border-radius:999px;font-size:11.5px;font-weight:700}
+.pill.gray{background:var(--accent-soft);color:var(--accent)}
+.pill.green{background:var(--green-soft);color:var(--green)}
+.pill.amber{background:var(--amber-soft);color:var(--amber)}
+.pill.red{background:var(--red-soft);color:var(--red)}
+.pill.blue{background:var(--blue-soft);color:var(--blue)}
+
+.sim-controls{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px}
+.sim-controls label{display:grid;gap:6px;font-size:12.5px;color:var(--muted);font-weight:700}
+.sim-controls select{border:1px solid var(--line);border-radius:8px;padding:9px 10px;background:var(--surface);color:var(--text);font-size:13.5px}
+.sim-result{margin-top:14px;padding:16px 18px;border-radius:12px;background:var(--surface-2);border:1px solid var(--line)}
+.sim-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px;margin-top:12px}
+.sim-box{background:var(--surface);border:1px solid var(--line);border-radius:9px;padding:10px 12px}
+.sim-box small{display:block;font-size:11px;color:var(--muted);text-transform:uppercase;letter-spacing:.05em}
+.sim-box strong{display:block;font-size:13.5px;margin-top:3px;color:var(--text)}
+
+.metric-card{background:var(--surface);border:1px solid var(--line);border-radius:12px;padding:15px}
+.metric-card .val{font-size:22px;font-weight:800;color:var(--text);letter-spacing:-.02em}
+.metric-card .lbl{font-size:12px;color:var(--muted);margin-top:2px}
+
+footer{margin-top:40px;padding:18px 4px;border-top:1px solid var(--line);color:var(--muted);font-size:12.5px}
+
+@media(max-width:960px){.layout{grid-template-columns:1fr}.sidebar{position:relative;top:auto;max-height:none;display:flex;overflow:auto;gap:4px;padding:0 0 8px}.sidebar small{display:none}.sidebar a{white-space:nowrap}.grid-4{grid-template-columns:repeat(2,1fr)}}
+@media(max-width:680px){.layout{padding:18px 14px 50px}.hero{padding:24px 20px}.grid-2,.grid-3,.sim-controls,.sim-grid{grid-template-columns:1fr}.section-head{display:block}.section-head p{margin-top:4px}}
+@media print{.topbar,.sidebar,.btn{display:none!important}.layout{display:block;max-width:none;padding:0}.hero{background:#374151!important;print-color-adjust:exact}body{background:#fff}.card,.arch-wrap{box-shadow:none;break-inside:avoid}}
+</style>
+</head>
+<body>
+<header class="topbar">
+  <div class="topbar-inner">
+    <div class="brand"><span class="brand-mark">WR</span><span>Waiting Room 架構與運作流程</span></div>
+    <button class="btn" onclick="window.print()">列印 / 另存 PDF</button>
+  </div>
+</header>
+
+<div class="layout">
+<nav class="sidebar" aria-label="章節導覽">
+  <small>CONTENTS</small>
+  <a href="#summary">系統摘要</a>
+  <a href="#architecture">整體運作架構</a>
+  <a href="#flow">請求決策流程</a>
+  <a href="#simulator">互動流程模擬器</a>
+  <a href="#redis">Redis 與 Lua 原子設計</a>
+  <a href="#cookies">雙 Cookie 簽章機制</a>
+  <a href="#failure">故障與降級模式</a>
+  <a href="#ops">監控、維運與方案對比</a>
+</nav>
+
+<main>
+<section class="hero" id="summary">
+  <div class="eyebrow">Go 1.27 · Stateless Reverse Proxy · Redis Lua · Multi-Site</div>
+  <h1>Waiting Room<br>多站點虛擬等候室運作架構</h1>
+  <p>部署在 NGINX／Ingress 與既有票務／報名系統之間的無狀態閘道層。系統平時透明放行，一旦達到人數或進場速率上限，自動啟動 FIFO 排隊等候室；所有共享狀態由 Redis Lua 原子腳本管理，無須修改任何後端程式碼。</p>
+  <div class="hero-tags">
+    <span class="tag">零後端改碼</span>
+    <span class="tag">依 Host 多站點隔離</span>
+    <span class="tag">跨 Pod 精準上限</span>
+    <span class="tag">FIFO 公平排隊</span>
+    <span class="tag">HMAC-SHA256 防偽造</span>
+    <span class="tag">單一靜態 Binary (~23 MB)</span>
+  </div>
+</section>
+
+<section>
+  <div class="grid-4">
+    <div class="metric-card"><div class="val">Auto</div><div class="lbl">平時零干擾直通，額滿才自動啟用排隊</div></div>
+    <div class="metric-card"><div class="val">Stateless</div><div class="lbl">多實例水平擴展，無需 Sticky Session</div></div>
+    <div class="metric-card"><div class="val">Atomic</div><div class="lbl">Redis Lua + 統一時鐘，杜絕超賣與競態</div></div>
+    <div class="metric-card"><div class="val">2 Ports</div><div class="lbl">:8080 對外閘道 / :9090 內網監控隔離</div></div>
+  </div>
+</section>
+
+<section id="architecture">
+  <div class="section-head">
+    <div><div class="kicker">01 · System Architecture</div><h2>整體運作架構</h2></div>
+    <p>無狀態多實例 + 中央 Redis + 多站點反向代理</p>
+  </div>
+  <div class="arch-wrap">
+    <svg viewBox="0 0 920 470" role="img" aria-label="Waiting Room 整體架構圖：瀏覽器經 NGINX/Ingress 進入多個 Waiting Room 實例，透過共用 Redis 狀態決定放行或排隊，放行後依 Host 代理至對應後端服務，Prometheus 由 9090 抓取指標">
+      <defs>
+        <marker id="arr" markerWidth="8" markerHeight="8" refX="6" refY="3" orient="auto"><path d="M0,0 L6,3 L0,6" fill="#6b7280"/></marker>
+        <marker id="arr-b" markerWidth="8" markerHeight="8" refX="6" refY="3" orient="auto"><path d="M0,0 L6,3 L0,6" fill="#2563eb"/></marker>
+        <marker id="arr-g" markerWidth="8" markerHeight="8" refX="6" refY="3" orient="auto"><path d="M0,0 L6,3 L0,6" fill="#15803d"/></marker>
+      </defs>
+
+      <!-- Client -->
+      <rect x="330" y="14" width="260" height="54" rx="11" fill="#f7f8fa" stroke="#9ca3af" stroke-width="1.8"/>
+      <text x="460" y="37" text-anchor="middle" font-size="16" font-weight="700" fill="#1f2328">Browser / 使用者</text>
+      <text x="460" y="55" text-anchor="middle" font-size="11.5" fill="#6b7280">HTTPS + wr_session_* / wr_ticket_* Cookie</text>
+      <path d="M460 68 V96" stroke="#6b7280" stroke-width="1.8" marker-end="url(#arr)"/>
+
+      <!-- NGINX / Ingress -->
+      <rect x="275" y="100" width="370" height="52" rx="11" fill="#eff6ff" stroke="#93c5fd" stroke-width="1.8"/>
+      <text x="460" y="123" text-anchor="middle" font-size="15.5" font-weight="700" fill="#1e3a8a">NGINX / Kubernetes Ingress</text>
+      <text x="460" y="141" text-anchor="middle" font-size="11.5" fill="#3b82f6">TLS 終止 · 保留 Host / X-Forwarded-* · 不需 Sticky Session</text>
+      <path d="M460 152 V178 M320 178 H600 M320 178 V196 M600 178 V196" stroke="#6b7280" stroke-width="1.8" fill="none" marker-end="url(#arr)"/>
+      <path d="M320 178 V196" stroke="#6b7280" stroke-width="1.8" marker-end="url(#arr)"/>
+
+      <!-- Waiting Room Cluster -->
+      <rect x="140" y="184" width="640" height="128" rx="14" fill="#f9fafb" stroke="#9ca3af" stroke-width="1.6" stroke-dasharray="6 4"/>
+      <text x="158" y="204" font-size="12" font-weight="700" fill="#374151">Waiting Room Stateless Instances（Go 1.27 · 共享同一份 sites.yaml 與 COOKIE_SECRET）</text>
+
+      <!-- Pod 1 -->
+      <rect x="175" y="216" width="260" height="82" rx="10" fill="#ffffff" stroke="#4b5563" stroke-width="1.6"/>
+      <text x="305" y="238" text-anchor="middle" font-size="14.5" font-weight="700" fill="#1f2328">Waiting Room Pod 1</text>
+      <text x="305" y="257" text-anchor="middle" font-size="11.5" fill="#4b525c">:8080 Public Gate · /__wr/status</text>
+      <text x="305" y="275" text-anchor="middle" font-size="11.5" fill="#6b7280">:9090 /metrics · /healthz · /readyz · /admin</text>
+      <text x="305" y="291" text-anchor="middle" font-size="10.5" fill="#15803d">剝除 wr_* Cookie 後 Reverse Proxy</text>
+
+      <!-- Pod 2 -->
+      <rect x="485" y="216" width="260" height="82" rx="10" fill="#ffffff" stroke="#4b5563" stroke-width="1.6"/>
+      <text x="615" y="238" text-anchor="middle" font-size="14.5" font-weight="700" fill="#1f2328">Waiting Room Pod 2</text>
+      <text x="615" y="257" text-anchor="middle" font-size="11.5" fill="#4b525c">:8080 Public Gate · /__wr/status</text>
+      <text x="615" y="275" text-anchor="middle" font-size="11.5" fill="#6b7280">:9090 /metrics · /healthz · /readyz · /admin</text>
+      <text x="615" y="291" text-anchor="middle" font-size="10.5" fill="#15803d">剝除 wr_* Cookie 後 Reverse Proxy</text>
+
+      <!-- Prometheus on the left -->
+      <rect x="14" y="222" width="106" height="70" rx="10" fill="#fffbeb" stroke="#f59e0b" stroke-width="1.5"/>
+      <text x="67" y="248" text-anchor="middle" font-size="13" font-weight="700" fill="#92400e">Prometheus</text>
+      <text x="67" y="266" text-anchor="middle" font-size="11" fill="#b45309">抓取 :9090</text>
+      <text x="67" y="282" text-anchor="middle" font-size="10.5" fill="#b45309">/metrics</text>
+      <path d="M120 257 H171" stroke="#b45309" stroke-width="1.5" stroke-dasharray="4 3" marker-end="url(#arr)"/>
+
+      <!-- Down to Redis & Upstreams -->
+      <!-- To Redis -->
+      <path d="M270 298 V352" stroke="#2563eb" stroke-width="1.8" marker-end="url(#arr-b)"/>
+      <path d="M555 298 V332 H270 V352" stroke="#2563eb" stroke-width="1.6" fill="none" stroke-dasharray="4 3"/>
+      <!-- To Backends -->
+      <path d="M645 298 V352" stroke="#15803d" stroke-width="1.8" marker-end="url(#arr-g)"/>
+      <path d="M350 298 V324 H645" stroke="#15803d" stroke-width="1.6" fill="none"/>
+      <path d="M645 338 H810 V352" stroke="#15803d" stroke-width="1.8" fill="none" marker-end="url(#arr-g)"/>
+
+      <!-- Redis -->
+      <rect x="125" y="356" width="290" height="96" rx="12" fill="#eff6ff" stroke="#3b82f6" stroke-width="1.8"/>
+      <text x="270" y="380" text-anchor="middle" font-size="15.5" font-weight="700" fill="#1e3a8a">Shared Redis（外部或叢集）</text>
+      <text x="270" y="400" text-anchor="middle" font-size="11.5" fill="#1d4ed8">所有站點的唯一共享狀態 + 統一時鐘 TIME</text>
+      <text x="270" y="419" text-anchor="middle" font-size="11" fill="#3b82f6">wr:{site}:active · queue · queue:seen · rate · seq</text>
+      <text x="270" y="438" text-anchor="middle" font-size="11" fill="#3b82f6">4 支 Lua 原子腳本：Enter / Poll / Touch / Stats</text>
+
+      <!-- Backend Site A -->
+      <rect x="520" y="356" width="180" height="96" rx="12" fill="#f0fdf4" stroke="#22c55e" stroke-width="1.8"/>
+      <text x="610" y="382" text-anchor="middle" font-size="14.5" font-weight="700" fill="#14532d">Site A 後端系統</text>
+      <text x="610" y="402" text-anchor="middle" font-size="11.5" fill="#15803d">Host: site-a.example.com</text>
+      <text x="610" y="421" text-anchor="middle" font-size="11" fill="#166534">獨立上限 / 佇列 / Cookie</text>
+      <text x="610" y="438" text-anchor="middle" font-size="10.5" fill="#166534">K8s Service 或既有 LB</text>
+
+      <!-- Backend Site B -->
+      <rect x="720" y="356" width="180" height="96" rx="12" fill="#f0fdf4" stroke="#22c55e" stroke-width="1.8"/>
+      <text x="810" y="382" text-anchor="middle" font-size="14.5" font-weight="700" fill="#14532d">Site B 後端系統</text>
+      <text x="810" y="402" text-anchor="middle" font-size="11.5" fill="#15803d">Host: site-b.example.com</text>
+      <text x="810" y="421" text-anchor="middle" font-size="11" fill="#166534">獨立上限 / 佇列 / Cookie</text>
+      <text x="810" y="438" text-anchor="middle" font-size="10.5" fill="#166534">可設外部自訂等候頁</text>
+    </svg>
+    <div class="legend">
+      <span><i class="dot" style="background:#3b82f6"></i>Redis 狀態與 Lua 原子呼叫</span>
+      <span><i class="dot" style="background:#22c55e"></i>放行後的反向代理流量</span>
+      <span><i class="dot" style="background:#f59e0b"></i>內網監控抓取（不對外）</span>
+    </div>
+  </div>
+
+  <div class="grid-3" style="margin-top:14px">
+    <div class="card">
+      <h3>多站點完全隔離</h3>
+      <p>一套部署可同時保護多個網站，透過 HTTP <code class="ic">Host</code> 標頭比對 <code class="ic">sites.yaml</code>。每個站點有獨立的 <code class="ic">max_active</code>、速率、Redis key prefix、Cookie 名稱與 upstream。</p>
+    </div>
+    <div class="card">
+      <h3>雙 Port 安全隔離</h3>
+      <p><code class="ic">:8080</code> 只處理對外閘道流量與 <code class="ic">/__wr/status</code>；<code class="ic">:9090</code> 專供 <code class="ic">/metrics</code>、<code class="ic">/healthz</code>、<code class="ic">/readyz</code> 與唯讀 Admin API，絕不透過 Ingress 暴露。</p>
+    </div>
+    <div class="card">
+      <h3>對後端完全透明</h3>
+      <p>放行後使用 Go <code class="ic">httputil.ReverseProxy</code> 轉送（支援 WebSocket），自動剝除 <code class="ic">wr_*</code> Cookie，依 <code class="ic">TRUSTED_PROXIES</code> 處理 <code class="ic">X-Forwarded-*</code>，保留原始 <code class="ic">Host</code>。</p>
+    </div>
+  </div>
+</section>
+
+<section id="flow">
+  <div class="section-head">
+    <div><div class="kicker">02 · Request Lifecycle</div><h2>請求決策流程（decide 三關卡）</h2></div>
+    <p>每個進入 :8080 的請求皆依固定順序判定</p>
+  </div>
+
+  <div class="card">
+    <h3>入口分流（Public Handler）</h3>
+    <p>請求抵達 <code class="ic">:8080</code> 後先依 <code class="ic">Host</code> 查站點表（未知 Host 回 <code class="ic">404</code>，僅保留無 Host 的 <code class="ic">/healthz</code> 與 <code class="ic">/readyz</code> 給探針用）。若路徑為 <code class="ic">/__wr/status</code> 走狀態輪詢（<code class="ic">reportOnly</code>）；其餘路徑進入閘道 <code class="ic">gate()</code>，並依 <code class="ic">Accept</code> 區分為 HTML 瀏覽（<code class="ic">enterAndQueue</code>）或 API／非 HTML 請求（<code class="ic">enterOnly</code>）。</p>
+
+    <div class="steps" style="margin-top:14px">
+      <div class="step">
+        <div class="step-no">1</div>
+        <div>
+          <h4>關卡一：檢查 <code class="ic">wr_session_&lt;site&gt;</code>（是否已在場內？）</h4>
+          <p>驗證 HMAC-SHA256 簽章、站點與 <code class="ic">session_max_ttl</code> 是否未過期 → 呼叫 Redis <code class="ic">touchScript</code> 刷新 <code class="ic">session_idle_ttl</code>（上限不超過 <code class="ic">session_max_ttl</code>）。若仍活躍，<strong>直接代理到後端</strong>；若已閒置過期則清除舊 Cookie，往下走關卡二。</p>
+        </div>
+      </div>
+      <div class="step">
+        <div class="step-no">2</div>
+        <div>
+          <h4>關卡二：檢查 <code class="ic">wr_ticket_&lt;site&gt;</code>（是否正在排隊？）</h4>
+          <p>驗證簽章後呼叫 Redis <code class="ic">pollScript</code>：更新 <code class="ic">queue:seen</code> 心跳時間，計算剩餘名額 <code class="ic">free = max_active - active</code>。若未暫停、順位 <code class="ic">rank &lt; free</code> 且拿到速率 token → <strong>移出佇列、寫入 active、發 <code class="ic">wr_session</code> 並清除 <code class="ic">wr_ticket</code></strong>，正式進場！否則回傳最新順位 <code class="ic">position</code> 與 <code class="ic">eta_seconds</code>。</p>
+        </div>
+      </div>
+      <div class="step">
+        <div class="step-no">3</div>
+        <div>
+          <h4>關卡三：新訪客（無有效 Session 也無 Ticket）</h4>
+          <p>呼叫 Redis <code class="ic">enterScript</code>：只有在 <strong>未暫停 + 佇列為空（FIFO 公平性）+ <code class="ic">active &lt; max_active</code> + 拿到速率 token</strong> 四個條件同時成立時，才會直接發 <code class="ic">wr_session</code> 放行。否則：</p>
+          <p style="margin-top:4px">• <strong>HTML 瀏覽請求</strong>：發一張 <code class="ic">wr_ticket</code>（6 小時效期）加入佇列尾端，回傳 <code class="ic">429</code> 內建雙語等候頁（或 <code class="ic">302</code> 導向外部自訂等候頁）。<br>
+          • <strong>API / POST 請求</strong>：不建立排隊票（避免腳本或背景 API 灌爆佇列），直接回傳 <code class="ic">429 JSON</code>（<code class="ic">status: "full"</code>）。</p>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div class="card" style="margin-top:14px">
+    <h3>等候頁自動輪詢與進場循環</h3>
+    <p>瀏覽器拿到內建等候頁（<code class="ic">internal/server/web/waiting.html</code>）後，前端 JS 每 <strong>4～6 秒</strong>（含隨機抖動避免同步尖峰）呼叫一次 <code class="ic">GET /__wr/status</code>：</p>
+    <ul>
+      <li>每次輪詢都會刷新 Redis 的 <code class="ic">queue:seen</code>，證明使用者仍在頁面上；若關閉分頁超過 <code class="ic">queue_abandon_ttl</code>，票號會自動被清理回收，不佔用後方名額。</li>
+      <li>畫面即時更新「目前順位」與「預估等待時間」。</li>
+      <li>當回傳 <code class="ic">{"admitted": true}</code> 時（此時 Response 已附上 <code class="ic">Set-Cookie: wr_session_&lt;site&gt;</code>），前端自動 <code class="ic">location.reload()</code>，下一個請求即由關卡一直接代理進入後端系統。</li>
+    </ul>
+  </div>
+</section>
+
+<section id="simulator">
+  <div class="section-head">
+    <div><div class="kicker">03 · Interactive Walkthrough</div><h2>互動式請求流程模擬器</h2></div>
+    <p>切換訪客狀態、請求類型與系統負載，觀察實際決策結果</p>
+  </div>
+  <div class="card">
+    <div class="sim-controls">
+      <label>訪客 Cookie 狀態
+        <select id="simCookie">
+          <option value="none">無 Cookie（新訪客）</option>
+          <option value="session">持有有效 wr_session</option>
+          <option value="ticket">持有有效 wr_ticket（排隊中）</option>
+          <option value="forged">偽造／竄改過的 Cookie</option>
+        </select>
+      </label>
+      <label>請求類型
+        <select id="simReq">
+          <option value="html">瀏覽器頁面 GET / (text/html)</option>
+          <option value="api">API 呼叫 POST /api/order (json)</option>
+          <option value="status">等候頁輪詢 GET /__wr/status</option>
+        </select>
+      </label>
+      <label>系統目前狀態
+        <select id="simSys">
+          <option value="open">有空位且佇列為空</option>
+          <option value="full">已滿員（佇列排隊中）</option>
+          <option value="turn">佇列首位且剛好騰出空位</option>
+          <option value="paused">管理者設定 paused: true</option>
+          <option value="redis_down">Redis 斷線無法連線</option>
+        </select>
+      </label>
+    </div>
+    <div class="sim-result" id="simResult" aria-live="polite"></div>
+  </div>
+</section>
+
+<section id="redis">
+  <div class="section-head">
+    <div><div class="kicker">04 · Redis &amp; Lua Atomicity</div><h2>Redis 資料結構與 Lua 原子腳本</h2></div>
+    <p>單次 Round-Trip 完成清理、檢查、限流與入隊</p>
+  </div>
+  <div class="table-wrap">
+    <table>
+      <thead><tr><th>Redis Key（Hash Tag 確保同 Slot）</th><th>型別</th><th>內容與用途</th></tr></thead>
+      <tbody>
+        <tr><td><code>wr:{&lt;site&gt;}:active</code></td><td>ZSET</td><td>場內活躍 Session；member = <code class="ic">sid</code>，score = 過期時間（Unix ms）。</td></tr>
+        <tr><td><code>wr:{&lt;site&gt;}:queue</code></td><td>ZSET</td><td>FIFO 排隊佇列；member = <code class="ic">tid</code>，score = 單調遞增序號（由 <code class="ic">seq</code> 產生）。</td></tr>
+        <tr><td><code>wr:{&lt;site&gt;}:queue:seen</code></td><td>ZSET</td><td>排隊心跳紀錄；member = <code class="ic">tid</code>，score = 最後一次輪詢時間（Unix ms）。</td></tr>
+        <tr><td><code>wr:{&lt;site&gt;}:rate</code></td><td>HASH</td><td>Token Bucket 進場速率控制；欄位 <code class="ic">tokens</code> 與 <code class="ic">ts</code>（1 小時閒置過期）。</td></tr>
+        <tr><td><code>wr:{&lt;site&gt;}:seq</code></td><td>STRING</td><td><code class="ic">INCR</code> 產生嚴格遞增的排隊序號，確保先來後到。</td></tr>
+      </tbody>
+    </table>
+  </div>
+
+  <div class="grid-2" style="margin-top:14px">
+    <div class="card">
+      <h3>4 個關鍵工程細節</h3>
+      <ul>
+        <li><strong>統一時鐘（Redis <code class="ic">TIME</code>）</strong>：所有過期與速率計算一律以 Redis 伺服器時間為準，不怕多台 K8s Node 時鐘偏移。</li>
+        <li><strong>有界惰性清理（Bounded Cleanup）</strong>：每次 <code class="ic">Enter</code>／<code class="ic">Poll</code> 先清掉過期 Session 與超過 <code class="ic">queue_abandon_ttl</code> 的棄票（每次最多 500 筆 <code class="ic">LIMIT 0 500</code>），避免大佇列阻塞 Redis。</li>
+        <li><strong>嚴格 FIFO 公平性</strong>：只要佇列非空（<code class="ic">ZCARD queue &gt; 0</code>），新訪客絕不能插隊，必須等佇列前段依序進場。</li>
+        <li><strong>Redis Cluster 相容</strong>：Key 使用 <code class="ic">{site}</code> hash tag，確保 Lua 腳本存取的所有 Key 都在同一個 slot。</li>
+      </ul>
+    </div>
+    <div class="card">
+      <h3>4 支 Lua 腳本職責</h3>
+      <ul>
+        <li><code class="ic">enterScript</code>：新訪客進場判定（清理 → 檢查佇列為空/名額/速率 → 直接進場或排隊入列）。</li>
+        <li><code class="ic">pollScript</code>：排隊者報到（清理 → 更新 <code class="ic">queue:seen</code> → 若 <code class="ic">rank &lt; free</code> 且有 token 則轉正為 active，否則回傳最新 <code class="ic">rank + 1</code>）。</li>
+        <li><code class="ic">touchScript</code>：場內 Session 續期，將分數更新為 <code class="ic">min(now + idle_ttl, max_exp)</code>，若已過期則回傳 0。</li>
+        <li><code class="ic">statsScript</code>：唯讀查詢即時 <code class="ic">active</code> 與 <code class="ic">queued</code> 數量，供 Prometheus 與 Admin API 使用（帶短暫快取避免頻繁抓指標造成 Redis 負擔）。</li>
+      </ul>
+    </div>
+  </div>
+</section>
+
+<section id="cookies">
+  <div class="section-head">
+    <div><div class="kicker">05 · Signed Tokens</div><h2>雙 Cookie 簽章機制與安全性</h2></div>
+    <p>HMAC-SHA256 驗證，杜絕明文偽造</p>
+  </div>
+  <div class="card">
+    <div class="codebox">
+      <div class="code-head"><span>Token 格式（internal/token/token.go）</span><span>HMAC-SHA256</span></div>
+      <pre>payload = base64url( "&lt;Kind&gt;|&lt;Site&gt;|&lt;RandomID&gt;|&lt;UnixMilli&gt;" )
+cookie  = payload + "." + base64url( HMAC-SHA256(COOKIE_SECRET, payload) )</pre>
+    </div>
+    <div class="grid-2" style="margin-top:12px">
+      <div>
+        <h3><code class="ic">wr_session_&lt;site&gt;</code>（Kind = <code class="ic">S</code>）</h3>
+        <p>代表已取得入場資格。<code class="ic">Time</code> 欄位記錄<strong>絕對過期上限（<code class="ic">session_max_ttl</code>）</strong>，讓系統在 Redis 斷線時仍可離線驗證簽章與期限。Cookie 屬性：<code class="ic">HttpOnly; SameSite=Lax</code>（HTTPS 自動加 <code class="ic">Secure</code>）。</p>
+      </div>
+      <div>
+        <h3><code class="ic">wr_ticket_&lt;site&gt;</code>（Kind = <code class="ic">T</code>）</h3>
+        <p>代表排隊票號。<code class="ic">Time</code> 欄位記錄<strong>入隊時間</strong>，進場時用來計算實際等待秒數寫入 Prometheus histogram（<code class="ic">waiting_room_wait_seconds</code>）。<code class="ic">Kind</code> 與 <code class="ic">Site</code> 均參與簽章，無法拿排隊票冒充入場券或跨站沿用。</p>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section id="failure">
+  <div class="section-head">
+    <div><div class="kicker">06 · Failure Mode</div><h2>Redis 故障時的保護策略</h2></div>
+    <p>保住場內交易，擋住場外洪峰</p>
+  </div>
+  <div class="grid-2">
+    <div class="callout success">
+      <strong>場內已有有效 Session 的使用者 → 繼續放行</strong><br>
+      當 <code class="ic">Touch</code> 呼叫 Redis 失敗時，只要 <code class="ic">wr_session</code> 的 HMAC 簽章有效且未超過 <code class="ic">session_max_ttl</code>，系統會信任簽章繼續代理，確保正在填表／結帳的使用者不會中途失敗。
+    </div>
+    <div class="callout danger">
+      <strong>新訪客與排隊中使用者 → Fail Closed（回 503）</strong><br>
+      Redis 無法連線時回傳 <code class="ic">503 unavailable</code>，不會因為 Redis 故障就把瞬間湧入的流量直接放進後端票務系統；同時 <code class="ic">:9090/readyz</code> 回傳 503 通知 K8s／監控告警。
+    </div>
+  </div>
+</section>
+
+<section id="ops">
+  <div class="section-head">
+    <div><div class="kicker">07 · Observability &amp; Comparison</div><h2>監控指標與架構對比</h2></div>
+    <p>Prometheus 聚合規則與純 NGINX 方案比較</p>
+  </div>
+  <div class="card">
+    <h3>核心 Prometheus 指標（<code class="ic">:9090/metrics</code>）</h3>
+    <div class="table-wrap" style="margin-top:10px">
+      <table>
+        <thead><tr><th>指標名稱</th><th>型別</th><th>多實例查詢方式</th><th>說明</th></tr></thead>
+        <tbody>
+          <tr><td><code>waiting_room_active_sessions</code></td><td>Gauge</td><td><code>max by (site)</code></td><td>目前場內活躍人數（從 Redis 讀取，每台實例報相同值）</td></tr>
+          <tr><td><code>waiting_room_queue_length</code></td><td>Gauge</td><td><code>max by (site)</code></td><td>目前排隊等候人數</td></tr>
+          <tr><td><code>waiting_room_admitted_total</code></td><td>Counter</td><td><code>sum by (site, via)</code></td><td>累計進場人次（區分 <code class="ic">direct</code> 直通與 <code class="ic">queue</code> 排隊進場）</td></tr>
+          <tr><td><code>waiting_room_rejected_total</code></td><td>Counter</td><td><code>sum by (site, reason)</code></td><td>被攔截次數（<code class="ic">queued</code> / <code class="ic">full</code> / <code class="ic">paused</code> / <code class="ic">unavailable</code>）</td></tr>
+          <tr><td><code>waiting_room_wait_seconds</code></td><td>Histogram</td><td><code>histogram_quantile(...)</code></td><td>排隊者從領票到進場的實際等待時間分佈</td></tr>
+          <tr><td><code>waiting_room_redis_errors_total</code></td><td>Counter</td><td><code>sum by (op)</code></td><td>Redis 呼叫錯誤次數（搭配 <code class="ic">alerts.yml</code> 觸發告警）</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </div>
+
+  <div class="card" style="margin-top:14px">
+    <h3>與「純 NGINX Admission Cookie」方案對比</h3>
+    <div class="table-wrap" style="margin-top:10px">
+      <table>
+        <thead><tr><th>比較維度</th><th>純 NGINX Admission Cookie（POC）</th><th>本專案 Waiting Room（Go + Redis）</th></tr></thead>
+        <tbody>
+          <tr><td>依賴元件</td><td>僅 NGINX（零 Redis、零額外服務）</td><td>Stateless Go binary + 共用 Redis</td></tr>
+          <tr><td>排隊體驗</td><td>無排隊，超額直接 503 要用戶手動重試</td><td>FIFO 公平排隊、即時順位／ETA、自動進場</td></tr>
+          <tr><td>跨 Pod 精準上限</td><td>無（各 Pod Zone 獨立，總速率隨擴容漂移）</td><td>有（Redis Lua 精準控管全叢集 <code class="ic">max_active</code>）</td></tr>
+          <tr><td>Cookie 安全性</td><td>明文固定值 <code class="ic">reg_admission=1</code>，易偽造</td><td>HMAC-SHA256 簽章 + 站點與用途隔離</td></tr>
+          <tr><td>填表過程續期</td><td>固定 <code class="ic">Max-Age</code>，到期中途送出會吃 503</td><td>每次請求自動刷新 <code class="ic">session_idle_ttl</code></td></tr>
+          <tr><td>適用場景</td><td>無 Redis 環境下的緊急入口節流止血</td><td>正式搶票／大型報名活動的完整容量保護</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </div>
+</section>
+
+<footer>
+  <strong>Waiting Room Architecture Guide</strong> · 依據專案實際程式碼（<code>cmd/waiting-room</code>、<code>internal/server</code>、<code>internal/store</code>、<code>internal/token</code>、<code>internal/metrics</code>）整理 · 純靜態離線 HTML，無外部 CDN 依賴。
+</footer>
+</main>
+</div>
+
+<script>
+const simCookie = document.getElementById('simCookie');
+const simReq = document.getElementById('simReq');
+const simSys = document.getElementById('simSys');
+const simResult = document.getElementById('simResult');
+
+function renderSim() {
+  const c = simCookie.value, r = simReq.value, s = simSys.value;
+  let badge = 'green', verdict = 'ADMITTED（放行代理）', httpCode = '200 OK', script = 'touchScript', cookieOp = '維持現有 wr_session', detail = '';
+
+  if (c === 'forged') {
+    // Treated identically to no cookie because HMAC decode fails
+    detail = 'HMAC-SHA256 簽章驗證失敗，系統直接忽略該 Cookie，視為「無 Cookie 的新訪客」處理。';
+  }
+  const effectiveCookie = (c === 'forged') ? 'none' : c;
+
+  if (effectiveCookie === 'session') {
+    if (s === 'redis_down') {
+      badge = 'amber'; verdict = 'ADMITTED（降級信任簽章）'; httpCode = '200 OK → 後端'; script = 'touchScript (失敗)';
+      cookieOp = '不變更';
+      detail = 'Redis 斷線，但 wr_session 簽章合法且尚未超過 session_max_ttl，系統繼續代理以保護場內操作不中斷。';
+    } else if (r === 'status') {
+      badge = 'green'; verdict = 'ADMITTED (JSON)'; httpCode = '200 JSON'; script = 'touchScript';
+      cookieOp = '刷新 Redis idle_ttl';
+      detail = '輪詢 /__wr/status 回傳 {"status":"admitted","admitted":true}，前端會自動 reload 進入主站。';
+    } else {
+      badge = 'green'; verdict = 'ADMITTED（放行代理）'; httpCode = '200 OK → 後端'; script = 'touchScript';
+      cookieOp = '刷新 Redis idle_ttl（剝除 wr_* 後轉送）';
+      detail = '關卡一通過：Redis 延長 session_idle_ttl（不超過 session_max_ttl），剝除 wr_* Cookie 後直接反向代理到對應站點後端。';
+    }
+  } else if (effectiveCookie === 'ticket') {
+    if (s === 'redis_down') {
+      badge = 'red'; verdict = 'UNAVAILABLE (Fail Closed)'; httpCode = '503 Service Unavailable'; script = 'pollScript (失敗)';
+      cookieOp = '不變更';
+      detail = 'Redis 無法連線，拒絕放行（Fail Closed），避免將排隊人潮直接衝進後端系統。';
+    } else if (s === 'turn') {
+      badge = 'green'; verdict = 'ADMITTED（排隊轉正進場）'; httpCode = r === 'status' ? '200 JSON (admitted:true)' : '200 OK → 後端';
+      script = 'pollScript'; cookieOp = '核發 wr_session，清除 wr_ticket';
+      detail = '關卡二通過：rank < free 且取得速率 token，移出佇列並寫入 active，核發簽章 wr_session 並記錄等待時間指標。';
+    } else if (s === 'paused') {
+      badge = 'amber'; verdict = 'PAUSED（暫停進場，保留順位）'; httpCode = r === 'status' ? '429 JSON (paused)' : '429 等候頁 / 302';
+      script = 'pollScript'; cookieOp = '更新 queue:seen，保留 wr_ticket';
+      detail = '站點目前暫停放行，但仍更新心跳時間並保留排隊順位，前端顯示暫停提示。';
+    } else {
+      badge = 'blue'; verdict = 'QUEUED（繼續排隊）'; httpCode = r === 'status' ? '429 JSON (position, eta)' : '429 等候頁 / 302';
+      script = 'pollScript'; cookieOp = '更新 queue:seen，維持 wr_ticket';
+      detail = '關卡二更新心跳時間 queue:seen，回傳最新排隊順位與預估等待時間（ETA）。';
+    }
+  } else {
+    // No valid cookie
+    if (s === 'redis_down') {
+      badge = 'red'; verdict = 'UNAVAILABLE (Fail Closed)'; httpCode = '503 Service Unavailable';
+      script = r === 'status' ? 'statsScript (失敗)' : 'enterScript (失敗)'; cookieOp = '不發 Cookie';
+      detail = (detail ? detail + ' ' : '') + 'Redis 斷線時對新訪客採 Fail Closed，回傳 503 保護後端。';
+    } else if (r === 'status') {
+      if (s === 'open') {
+        badge = 'green'; verdict = 'OPEN（目前有空位）'; httpCode = '200 JSON (status:open)'; script = 'statsScript'; cookieOp = '不發 Cookie';
+        detail = (detail ? detail + ' ' : '') + 'reportOnly 模式只回報狀態，不建立 session 或 ticket。';
+      } else {
+        badge = 'amber'; verdict = s === 'paused' ? 'PAUSED' : 'FULL'; httpCode = '429 JSON'; script = 'statsScript'; cookieOp = '不發 Cookie';
+        detail = (detail ? detail + ' ' : '') + '無有效票號輪詢 /__wr/status，僅回報目前滿員或暫停狀態。';
+      }
+    } else if (s === 'open') {
+      badge = 'green'; verdict = 'ADMITTED（直接進場）'; httpCode = '200 OK → 後端'; script = 'enterScript';
+      cookieOp = '核發簽章 wr_session';
+      detail = (detail ? detail + ' ' : '') + '佇列為空、有剩餘名額且取得速率 token：直接寫入 active 並發放 wr_session，完全不經等候室。';
+    } else if (r === 'api') {
+      badge = 'red'; verdict = s === 'paused' ? 'PAUSED（API 拒收）' : 'FULL（API 不排隊）'; httpCode = '429 JSON'; script = 'enterScript (enqueue=0)';
+      cookieOp = '不發 Cookie（不佔佇列）';
+      detail = (detail ? detail + ' ' : '') + 'API／非 HTML 請求採 enterOnly 模式：滿員時直接回傳 429 JSON，不會建立排隊票灌爆佇列。';
+    } else {
+      badge = 'blue'; verdict = s === 'paused' ? 'PAUSED + 入隊' : 'QUEUED（進入等候室）'; httpCode = '429 等候頁 / 302 自訂頁';
+      script = 'enterScript (enqueue=1)'; cookieOp = '核發簽章 wr_ticket (6h)';
+      detail = (detail ? detail + ' ' : '') + '瀏覽器 HTML 請求採 enterAndQueue：由 Redis INCR 分配 FIFO 序號，發放 wr_ticket 並回傳雙語等候頁開始自動輪詢。';
+    }
+  }
+
+  simResult.innerHTML = `
+    <div><span class="pill ${badge}">${verdict}</span></div>
+    <p style="margin:10px 0 0;color:var(--text);font-size:14px">${detail}</p>
+    <div class="sim-grid">
+      <div class="sim-box"><small>HTTP 回應</small><strong>${httpCode}</strong></div>
+      <div class="sim-box"><small>執行 Lua 腳本</small><strong><code>${script}</code></strong></div>
+      <div class="sim-box"><small>Cookie / 狀態動作</small><strong>${cookieOp}</strong></div>
+    </div>`;
+}
+
+[simCookie, simReq, simSys].forEach(el => el.addEventListener('change', renderSim));
+renderSim();
+
+const links = [...document.querySelectorAll('.sidebar a')];
+const sections = links.map(a => document.querySelector(a.getAttribute('href'))).filter(Boolean);
+const obs = new IntersectionObserver(entries => {
+  entries.forEach(e => {
+    if (e.isIntersecting) {
+      links.forEach(a => a.classList.toggle('active', a.getAttribute('href') === '#' + e.target.id));
+    }
+  });
+}, { rootMargin: '-20% 0px -70% 0px' });
+sections.forEach(s => obs.observe(s));
+</script>
+</body>
+</html>
