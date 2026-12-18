@@ -65,32 +65,16 @@
   }
   .desc .zh { display: block; font-size: .95rem; margin-bottom: .3rem; }
   .desc .en { display: block; font-size: .88rem; color: var(--muted); }
-  .row {
-    display: grid;
-    grid-template-columns: 1fr 1fr;
-    gap: .85rem;
-    margin-bottom: 1.5rem;
-  }
   .stat {
     background: var(--surface);
     border: 1px solid var(--border);
     border-radius: 10px;
     padding: 1rem .75rem;
+    margin-bottom: 1.5rem;
   }
   .pos {
     font-size: 2.5rem;
     font-weight: 700;
-    font-variant-numeric: tabular-nums;
-    color: var(--accent);
-    line-height: 1.15;
-    min-height: 2.9rem;
-    display: flex;
-    align-items: center;
-    justify-content: center;
-  }
-  .eta {
-    font-size: 1.35rem;
-    font-weight: 600;
     font-variant-numeric: tabular-nums;
     color: var(--accent);
     line-height: 1.15;
@@ -138,7 +122,6 @@
   .note span { display: block; }
   @media (max-width: 420px) {
     main { padding: 1.75rem 1.25rem; }
-    .row { grid-template-columns: 1fr; }
   }
 </style>
 </head>
@@ -150,15 +133,9 @@
     <span class="zh">目前訪客眾多，請保持此頁面開啟，輪到您時將自動進入。</span>
     <span class="en">{{.Message}}</span>
   </p>
-  <div class="row">
-    <div class="stat">
-      <div class="pos" id="pos">{{if .Position}}{{.Position}}{{else}}…{{end}}</div>
-      <div class="label">目前順位<span>Your Place</span></div>
-    </div>
-    <div class="stat">
-      <div class="eta" id="eta">{{.ETA}}</div>
-      <div class="label">預估等待時間<span>Estimated Wait</span></div>
-    </div>
+  <div class="stat">
+    <div class="pos" id="pos">{{if .Position}}{{.Position}}{{else}}…{{end}}</div>
+    <div class="label">目前順位<span>Your Place</span></div>
   </div>
   <div class="bar"><i></i></div>
   <div class="note" id="note">
@@ -173,13 +150,7 @@
 </main>
 <script>
 (function () {
-  var pos = document.getElementById('pos'), eta = document.getElementById('eta'), note = document.getElementById('note');
-  function fmt(s) {
-    if (s == null) return '—';
-    if (s < 60) return '< 1 min';
-    var m = Math.round(s / 60);
-    return m < 60 ? m + ' min' : Math.floor(m / 60) + ' h ' + (m % 60) + ' min';
-  }
+  var pos = document.getElementById('pos'), note = document.getElementById('note');
   function setNote(zh, en) {
     note.innerHTML = '<span>' + zh + '</span><span>' + en + '</span>';
   }
@@ -190,7 +161,6 @@
       .then(function (d) {
         if (d.admitted) { location.reload(); return; }
         if (d.position) pos.textContent = d.position;
-        eta.textContent = fmt(d.eta_seconds);
         if (d.paused) {
           setNote('目前暫停開放進場，您的排隊順位仍會保留。', 'Entry is paused for a moment. You keep your place.');
         } else if (d.error) {

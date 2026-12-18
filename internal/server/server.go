@@ -333,10 +333,10 @@ func (s *Server) reject(w http.ResponseWriter, r *http.Request, st *site.Site, v
 
 func (s *Server) renderPage(w http.ResponseWriter, r *http.Request, st *site.Site, v verdict) {
 	data := struct {
-		Title, Message, ETA string
-		Position            int64
-		Paused              bool
-	}{st.Cfg.WaitingPage.Title, st.Cfg.WaitingPage.Message, fmtETA(v.eta), v.position, v.state == statePaused}
+		Title, Message string
+		Position       int64
+		Paused         bool
+	}{st.Cfg.WaitingPage.Title, st.Cfg.WaitingPage.Message, v.position, v.state == statePaused}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.WriteHeader(v.code(st))
 	if r.Method == http.MethodHead {
@@ -377,17 +377,6 @@ func eta(pos int64, l store.Limits) *int64 {
 	}
 	v := int64(math.Ceil(float64(pos) / (l.AdmitRatePerMin / 60)))
 	return &v
-}
-
-func fmtETA(s *int64) string {
-	switch {
-	case s == nil:
-		return "—"
-	case *s < 60:
-		return "< 1 min"
-	default:
-		return (time.Duration(*s) * time.Second).Round(time.Minute).String()
-	}
 }
 
 func wantsHTML(r *http.Request) bool {
